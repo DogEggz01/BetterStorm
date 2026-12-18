@@ -26,7 +26,7 @@ namespace BetterStorm
     {
         public const string PluginGuid = "DogEggz.BetterStorm";
         public const string PluginName = "Better Storm";
-        public const string PluginVersion = "1.2.5";
+        public const string PluginVersion = "1.2.6";
 
         public const string ChaoticWindGuid = "com.pete.sailwind.windconfigurator";
         public const string ClimateGuid = "com.raddude.climate";
@@ -1049,8 +1049,13 @@ namespace BetterStorm
         internal static readonly AccessTools.FieldRef<CleanableObject, Texture2D> DirtCoat =
             AccessTools.FieldRefAccess<CleanableObject, Texture2D>("dirtCoat");
 
-        internal static readonly FieldInfo RegionBlenderTargetRegion =
-            AccessTools.Field(typeof(RegionBlender), "currentTargetRegion");
+        internal static readonly AccessTools.FieldRef<RegionBlender, Region> RegionBlenderTargetRegion = TargetRegionField();
+
+        private static AccessTools.FieldRef<RegionBlender, Region> TargetRegionField()
+        {
+            FieldInfo field = AccessTools.Field(typeof(RegionBlender), "currentTargetRegion");
+            return field != null && field.FieldType == typeof(Region) ? AccessTools.FieldRefAccess<RegionBlender, Region>(field) : null;
+        }
     }
 
     internal static class GameplayRegionResolver
@@ -1059,8 +1064,7 @@ namespace BetterStorm
         {
             if (RegionBlender.instance != null && StormAccess.RegionBlenderTargetRegion != null)
             {
-                Region target = StormAccess.RegionBlenderTargetRegion.GetValue(
-                    RegionBlender.instance) as Region;
+                Region target = StormAccess.RegionBlenderTargetRegion(RegionBlender.instance);
                 if (target != null)
                 {
                     return target;

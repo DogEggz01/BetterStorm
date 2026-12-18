@@ -1842,6 +1842,8 @@ namespace BetterStorm
         private static ParticleSystem overheadStormClouds;
         private static SandstormCloudMaterialOwner distantStormCloudMaterial;
         private static SandstormCloudMaterialOwner overheadStormCloudMaterial;
+        private static readonly int TintColorId = Shader.PropertyToID("_TintColor");
+        private static float appliedNight = float.NaN;
         private static bool active;
         private static bool rainStageActive;
 
@@ -1928,6 +1930,7 @@ namespace BetterStorm
         {
             distantStormClouds = topParticles;
             overheadStormClouds = bottomParticles;
+            appliedNight = float.NaN;
             Color color = GetCurrentSandstormColor();
             distantStormCloudMaterial = ApplyStormCloudColor(
                 distantStormClouds,
@@ -2233,7 +2236,14 @@ namespace BetterStorm
 
         private static void RefreshStormCloudColors()
         {
-            Color color = GetCurrentSandstormColor();
+            float night = Sun.sun != null ? Sun.sun.GetNightLerp() : 0f;
+            if (night == appliedNight)
+            {
+                return;
+            }
+
+            appliedNight = night;
+            Color color = BlendSandstormColor(night);
             RefreshStormCloudColor(
                 distantStormClouds,
                 distantStormCloudMaterial,
@@ -2283,7 +2293,7 @@ namespace BetterStorm
             materialTint.g *= 0.5f;
             materialTint.b *= 0.5f;
             materialTint.a = Mathf.Clamp01(alpha) * 0.5f;
-            material.SetColor("_TintColor", materialTint);
+            material.SetColor(TintColorId, materialTint);
         }
 
         private static Color GetCurrentSandstormColor()
@@ -2758,7 +2768,11 @@ namespace BetterStorm
         {
             if (!TryGetExposedCleanable(out CleanableObject cleanable))
             {
-                Reset();
+                if ((object)cachedBoat != null || (object)cachedCleanable != null || cachedExtras != null || exposureTimer != 0f)
+                {
+                    Reset();
+                }
+
                 return;
             }
 
@@ -6118,6 +6132,10 @@ namespace BetterStorm
         private float haze;
         private PuffFade fade;
         private bool cloudDrawn = true;
+        private const float HiddenCheck = 0.25f;
+        private int tierEmission = -1;
+        private float hiddenWait;
+        private float pendingTime;
 
         // its storm cloud seen out to here from its centre: its deck's edge + its shape's margin (StormEyeShape.SightMargin)
         internal float SightLimit
@@ -6209,6 +6227,18 @@ namespace BetterStorm
             return storm != null && eyes.TryGetValue(storm, out StormEye eye) && eye != null && eye.Shape.HasEye
                 ? Mathf.Max(0f, eye.shownClearness)
                 : 0f;
+        }
+
+        internal static StormEyeShape EyeOf(WanderingStorm storm, out float clearness)
+        {
+            if (storm != null && eyes.TryGetValue(storm, out StormEye eye) && eye != null && eye.Shape.HasEye)
+            {
+                clearness = Mathf.Max(0f, eye.shownClearness);
+                return eye.Shape;
+            }
+
+            clearness = 0f;
+            return null;
         }
 
         internal static StormEye Build(WanderingStorm storm, StormEyeShape shape)
@@ -6531,11 +6561,31 @@ namespace BetterStorm
                 return;
             }
 
+            pendingTime += Time.deltaTime;
+            if (!cloudDrawn)
+            {
+                hiddenWait += Time.unscaledDeltaTime;
+                if (hiddenWait < HiddenCheck && pendingTime < HiddenCheck)
+                {
+                    return;
+                }
+            }
+
+            hiddenWait = 0f;
+            float elapsed = pendingTime;
+            pendingTime = 0f;
             WeatherStorms weatherStorms = WeatherStorms.instance;
             bool on = layer.emission.enabled;
-            SetEmission(walls, on);
-            SetEmission(fronts, on);
-            UpdateRing(weatherStorms);
+            int emission = on ? 1 : 0;
+            if (emission != tierEmission)
+            {
+                tierEmission = emission;
+                SetEmission(walls, on);
+                SetEmission(fronts, on);
+            }
+
+            float radius = storm.GetRadius(), range = Range(weatherStorms), border = CloudyBorder(weatherStorms);
+            UpdateRing(radius, range, border);
             if (on && !emitting)
             {
                 // filled at once, not over the puffs' minute of life
@@ -6561,7 +6611,7 @@ namespace BetterStorm
                     moonKept = MoonOff(view);
                 }
 
-                UpdateLook(weatherStorms, view);
+                UpdateLook(view, radius, range, border, elapsed);
             }
         }
 
@@ -6586,8 +6636,13 @@ namespace BetterStorm
         // the layer out to the full-cloud line (radius + cloudyBorder x range), live as the range changes; the front's tiers inside it
         private void UpdateRing(WeatherStorms weatherStorms)
         {
+            UpdateRing(storm.GetRadius(), Range(weatherStorms), CloudyBorder(weatherStorms));
+        }
+
+        private void UpdateRing(float radius, float range, float border)
+        {
             float inner = Shape.WallEmitOuter;
-            float outer = storm.GetRadius() + CloudyBorder(weatherStorms) * Range(weatherStorms);
+            float outer = radius + border * range;
             outer = Mathf.Max(outer, inner + StormEyeShape.FrontWidth + StormEyeShape.FrontSetBack * fronts.Count);
             if (Mathf.Abs(outer - ringOuter) < 1f)
             {
@@ -6607,16 +6662,15 @@ namespace BetterStorm
             }
         }
 
-        private void UpdateLook(WeatherStorms weatherStorms, Camera view)
+        private void UpdateLook(Camera view, float radius, float range, float border, float elapsed)
         {
             Vector3 viewer = view.transform.position;
             Vector3 offset = transform.position - viewer;
             offset.y = 0f;
             float distance = offset.magnitude;
-            float clearness = UpdateClearness(distance);
-            float radius = storm.GetRadius(), range = Range(weatherStorms);
+            float clearness = UpdateClearness(distance, elapsed);
             float depth = range > 0f ? Mathf.Clamp01((distance - radius) / range) : (distance > radius ? 1f : 0f);
-            float outside = Mathf.InverseLerp(CloudyBorder(weatherStorms), 1f, depth);
+            float outside = Mathf.InverseLerp(border, 1f, depth);
             // from outside, OutsideWhiteFrom the moment the deck turns fog-free and white within the first tenth of the way out, as
             // the cover (StormHorizonFog.DeckTone): ramped over the whole way out, the deck's far side read as dark flat puffs low over
             // the horizon from just past the line (the user, 2026-10-26: "there is a dark cloud you can see from outside"; probe 16b,
@@ -6779,12 +6833,12 @@ namespace BetterStorm
         }
 
         // the eye's clearness as shown: toward the distance's by at most 1 / EyeOpenSeconds a second (the game's time)
-        private float UpdateClearness(float distance)
+        private float UpdateClearness(float distance, float elapsed)
         {
             float target = Shape.Clearness(distance);
             shownClearness = shownClearness < 0f
                 ? target
-                : Mathf.MoveTowards(shownClearness, target, Time.deltaTime / EyeOpenSeconds);
+                : Mathf.MoveTowards(shownClearness, target, elapsed / EyeOpenSeconds);
             return shownClearness;
         }
 
@@ -7120,6 +7174,7 @@ namespace BetterStorm
         {
             cover?.Show(0f);
             emitting = false;
+            tierEmission = -1;
         }
 
         private void OnDestroy()
@@ -7967,6 +8022,9 @@ namespace BetterStorm
         // pace before, which raced through the noise whenever the pace (the distance) changed, the more the longer the game had run
         // (BetterStorm_FAILED.md, "The instruments' wobble pace"); a double, so a slow pace still adds after hours in the band
         private static double noisePhase;
+        private const float FarCheck = 0.25f;
+        private static float farReal;
+        private static float farGame;
 
         internal static float Strength { get; private set; }   // m, 0 when outside or switched off
         internal static float Spin { get; private set; }       // 0..1, the core blend
@@ -7976,14 +8034,27 @@ namespace BetterStorm
             Strength = 0f;
             Spin = 0f;
             ModStormController mist = ModStormFactory.Find(CustomStormId.MagneticMist);
-            Transform player = Camera.main != null ? Camera.main.transform : null;
-            if (GameState.playing && mist != null && player != null &&
-                mist.isActiveAndEnabled && mist.Storm != null && mist.Storm.active)
+            Camera view = null;
+            if (GameState.playing && mist != null && mist.isActiveAndEnabled && mist.Storm != null && mist.Storm.active)
             {
-                Vector3 offset = mist.transform.position - player.position;
+                farReal -= Time.unscaledDeltaTime;
+                farGame -= Time.deltaTime;
+                if (farReal <= 0f || farGame <= 0f)
+                {
+                    view = Camera.main;
+                }
+            }
+
+            if (view != null)
+            {
+                Vector3 offset = mist.transform.position - view.transform.position;
                 offset.y = 0f;
-                Strength = MagneticMistRules.Strength(offset.magnitude);
-                Spin = MagneticMistRules.SpinBlend(offset.magnitude);
+                float distance = offset.magnitude;
+                Strength = MagneticMistRules.Strength(distance);
+                Spin = MagneticMistRules.SpinBlend(distance);
+                float wait = distance > MagneticMistRules.OuterEdge ? FarCheck : 0f;
+                farReal = wait;
+                farGame = wait;
             }
 
             float dt = Time.deltaTime;
@@ -8357,6 +8428,8 @@ namespace BetterStorm
     {
         private static Light sun;
         private static Light moon;
+        private static Sun sunOwner;
+        private static Light sunOwnerLight;
         private static float sunOriginal = -1f;
         private static float moonOriginal = -1f;
 
@@ -8371,7 +8444,7 @@ namespace BetterStorm
             bool inStorm = StormInfluenceService.TryGetCurrent(out StormInfluence influence);
             Depth = inStorm && influence.IsMagneticMist ? influence.WeatherLerp : 0f;
             Cover = Mathf.Max(Depth, inStorm && influence.IsGentleSnow ? GentleSnowRules.Overcast(influence.CenterDistance) : 0f);
-            Track(ref sun, ref sunOriginal, Sun.sun != null ? Sun.sun.GetComponent<Light>() : null);
+            Track(ref sun, ref sunOriginal, SunLight());
             Track(ref moon, ref moonOriginal, Moon.instance != null ? Moon.instance.moonlightWorld : null);
             if (sun != null)
             {
@@ -8381,6 +8454,18 @@ namespace BetterStorm
             {
                 moon.shadowStrength = moonOriginal * (1f - Cover);
             }
+        }
+
+        private static Light SunLight()
+        {
+            Sun current = Sun.sun;
+            if (!ReferenceEquals(current, sunOwner))
+            {
+                sunOwner = current;
+                sunOwnerLight = current != null ? current.GetComponent<Light>() : null;
+            }
+
+            return sunOwnerLight;
         }
 
         private static void Track(ref Light tracked, ref float original, Light current)

@@ -222,17 +222,34 @@ namespace BetterStorm
 
     internal static class StormInfluenceService
     {
+        private static readonly Dictionary<WanderingStorm, ModStormController> controllers = new Dictionary<WanderingStorm, ModStormController>();
+
         internal static StormInfluence Evaluate(
             WeatherStorms weatherStorms,
             WanderingStorm storm,
             float distance)
         {
-            ModStormController controller = storm != null
-                ? storm.GetComponent<ModStormController>()
-                : null;
+            ModStormController controller = ControllerOf(storm);
             float radius = storm != null ? storm.GetRadius() : 0f;
             float range = GetWeatherRange(weatherStorms, controller);
-            return new StormInfluence(controller, distance, radius, range, StormEye.ShapeOf(storm), StormEye.ClearnessOf(storm));
+            StormEyeShape eye = StormEye.EyeOf(storm, out float clearness);
+            return new StormInfluence(controller, distance, radius, range, eye, clearness);
+        }
+
+        private static ModStormController ControllerOf(WanderingStorm storm)
+        {
+            if (storm == null)
+            {
+                return null;
+            }
+
+            if (!controllers.TryGetValue(storm, out ModStormController controller))
+            {
+                controller = storm.GetComponent<ModStormController>();
+                controllers.Add(storm, controller);
+            }
+
+            return controller;
         }
 
         internal static float GetWeatherRange(
