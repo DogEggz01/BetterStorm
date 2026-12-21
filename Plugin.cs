@@ -26,7 +26,7 @@ namespace BetterStorm
     {
         public const string PluginGuid = "DogEggz.BetterStorm";
         public const string PluginName = "Better Storm";
-        public const string PluginVersion = "1.2.6";
+        public const string PluginVersion = "1.2.7";
 
         public const string ChaoticWindGuid = "com.pete.sailwind.windconfigurator";
         public const string ClimateGuid = "com.raddude.climate";
@@ -55,14 +55,15 @@ namespace BetterStorm
         // the setting's default (the user, 2026-11-03: "change the default range to 54000 instead"), also used before the
         // configuration is bound
         internal const float DefaultResetRange = 54000f;
+        public static Func<float> ResetRangeFactor;
 
         // The distance past which every storm, the game's and Better Storm's, is reset across the player (the Hurricane's own bonus
         // removed, the user, 2026-11-16: "remove the hurricane's special wandering range, so all storm is the same and control by
         // same slider").
         internal static float CurrentResetRange =>
-            Instance != null && Instance.ResetRange != null
+            (Instance != null && Instance.ResetRange != null
                 ? Instance.ResetRange.Value
-                : DefaultResetRange;
+                : DefaultResetRange) * (ResetRangeFactor != null ? ResetRangeFactor() : 1f);
 
         // a storm kind's chance (%) to be awake at a roll: its slider, or the slider's default before the configuration is bound
         internal static int ChanceOf(StormKind kind)
