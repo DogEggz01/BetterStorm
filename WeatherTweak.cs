@@ -126,6 +126,11 @@ namespace BetterStorm
             get { return Mathf.InverseLerp(OuterEdge, Eye != null ? Eye.FullWindOuter : Radius * 0.5f, CenterDistance); }
         }
 
+        internal float WindCoefficient
+        {
+            get { return Definition != null ? Definition.WindCoefficient : 26f; }
+        }
+
         internal bool IsSquall
         {
             get { return Definition != null && Definition.Kind == StormKind.Squall; }
@@ -218,6 +223,137 @@ namespace BetterStorm
                      bestNormalizedDistance) &&
                  distance < bestDistance);
         }
+
+        internal static WanderingStorm Choose(
+            WeatherStorms weatherStorms,
+            WanderingStorm[] storms,
+            Vector3 place,
+            WanderingStorm current,
+            out float selectedDistance)
+        {
+            WanderingStorm best = null;
+            float bestNormalized = float.MaxValue;
+            float bestDistance = float.MaxValue;
+            StormKind bestKind = StormKind.Vanilla;
+
+            bool currentIsAvailable = false;
+            float currentNormalized = float.MaxValue;
+            float currentDistance = float.MaxValue;
+            StormKind currentKind = StormKind.Vanilla;
+
+            WanderingStorm sandstormOverride = null;
+            float sandstormOverrideNormalized = float.MaxValue;
+            float sandstormOverrideDistance = float.MaxValue;
+            StormKind sandstormOverrideKind = StormKind.Vanilla;
+
+            WanderingStorm dryThunderstormOverride = null;
+            float dryThunderstormOverrideNormalized = float.MaxValue;
+            float dryThunderstormOverrideDistance = float.MaxValue;
+
+            for (int i = 0; i < storms.Length; i++)
+            {
+                WanderingStorm storm = storms[i];
+                if (storm == null || !storm.active)
+                {
+                    continue;
+                }
+
+                float distance = Vector3.Distance(
+                    place,
+                    storm.transform.position);
+                StormInfluence influence = StormInfluenceService.Evaluate(
+                    weatherStorms,
+                    storm,
+                    distance);
+                float normalized = influence.NormalizedDistance;
+                StormKind kind = influence.Kind;
+
+                if (IsBetterCandidate(
+                        normalized,
+                        distance,
+                        bestNormalized,
+                        bestDistance))
+                {
+                    best = storm;
+                    bestNormalized = normalized;
+                    bestDistance = distance;
+                    bestKind = kind;
+                }
+
+                if (storm == current)
+                {
+                    currentIsAvailable = true;
+                    currentNormalized = normalized;
+                    currentDistance = distance;
+                    currentKind = kind;
+                }
+
+                if (kind != StormKind.Sandstorm &&
+                    ShouldSandstormYield(
+                        StormKind.Sandstorm,
+                        kind,
+                        distance,
+                        influence.Radius,
+                        influence.WeatherRange) &&
+                    IsBetterCandidate(
+                        normalized,
+                        distance,
+                        sandstormOverrideNormalized,
+                        sandstormOverrideDistance))
+                {
+                    sandstormOverride = storm;
+                    sandstormOverrideNormalized = normalized;
+                    sandstormOverrideDistance = distance;
+                    sandstormOverrideKind = kind;
+                }
+
+                if (kind == StormKind.Squall &&
+                    ShouldDryThunderstormYield(
+                        StormKind.DryThunderstorm,
+                        kind,
+                        distance,
+                        influence.Radius) &&
+                    IsBetterCandidate(
+                        normalized,
+                        distance,
+                        dryThunderstormOverrideNormalized,
+                        dryThunderstormOverrideDistance))
+                {
+                    dryThunderstormOverride = storm;
+                    dryThunderstormOverrideNormalized = normalized;
+                    dryThunderstormOverrideDistance = distance;
+                }
+            }
+
+            WanderingStorm selected = best;
+            selectedDistance = bestDistance;
+            StormKind selectedKind = bestKind;
+
+            if (currentIsAvailable &&
+                ShouldRetainCurrent(currentNormalized))
+            {
+                selected = current;
+                selectedDistance = currentDistance;
+                selectedKind = currentKind;
+            }
+
+            if (selectedKind == StormKind.Sandstorm &&
+                sandstormOverride != null)
+            {
+                selected = sandstormOverride;
+                selectedDistance = sandstormOverrideDistance;
+                selectedKind = sandstormOverrideKind;
+            }
+
+            if (selectedKind == StormKind.DryThunderstorm &&
+                dryThunderstormOverride != null)
+            {
+                selected = dryThunderstormOverride;
+                selectedDistance = dryThunderstormOverrideDistance;
+            }
+
+            return selected;
+        }
     }
 
     internal static class StormInfluenceService
@@ -302,10 +438,57 @@ namespace BetterStorm
                 return 0f;
             }
 
-            float coefficient = influence.Definition != null
-                ? influence.Definition.WindCoefficient
-                : 26f;
-            return influence.WindLerp * coefficient / 26f;
+            return influence.WindLerp * influence.WindCoefficient / 26f;
+        }
+
+        internal static float WindTargetAt(
+            Vector3 place,
+            float baseWind,
+            float oceanWind)
+        {
+            float cap = BonusCapBridge.GetEffectiveCap();
+            float stormless = baseWind + Mathf.Min(oceanWind, cap);
+            WeatherStorms weatherStorms = WeatherStorms.instance;
+            WanderingStorm[] storms = weatherStorms != null
+                ? StormAccess.Storms(weatherStorms)
+                : null;
+            if (storms == null ||
+                BetterStormPlugin.Instance == null ||
+                WindTotemCompatibility.OrbControlsWind)
+            {
+                return stormless;
+            }
+
+            WanderingStorm storm = StormSelectionRules.Choose(
+                weatherStorms,
+                storms,
+                place,
+                null,
+                out float distance);
+            StormInfluence influence = Evaluate(weatherStorms, storm, distance);
+            if (!influence.Inside)
+            {
+                return stormless;
+            }
+
+            if (influence.Eye != null && influence.Eye.InEye(distance, false))
+            {
+                return influence.Eye.EyeWind(distance);
+            }
+
+            float target = baseWind +
+                Mathf.Min(influence.WindLerp * influence.WindCoefficient + oceanWind, cap);
+            if (influence.IsDoldrums)
+            {
+                return target * DoldrumsRules.TargetScale(baseWind, influence.WeatherLerp);
+            }
+
+            return influence.IsGentleSnow
+                ? Mathf.Lerp(
+                    target,
+                    Mathf.Min(baseWind, GentleSnowRules.MaximumWindTarget),
+                    GentleSnowRules.WindEase(distance))
+                : target;
         }
     }
 
@@ -324,126 +507,12 @@ namespace BetterStorm
                 return true;
             }
 
-            WanderingStorm best = null;
-            float bestNormalized = float.MaxValue;
-            float bestDistance = float.MaxValue;
-            StormKind bestKind = StormKind.Vanilla;
-
-            bool currentIsAvailable = false;
-            float currentNormalized = float.MaxValue;
-            float currentDistance = float.MaxValue;
-            StormKind currentKind = StormKind.Vanilla;
-
-            WanderingStorm sandstormOverride = null;
-            float sandstormOverrideNormalized = float.MaxValue;
-            float sandstormOverrideDistance = float.MaxValue;
-            StormKind sandstormOverrideKind = StormKind.Vanilla;
-
-            WanderingStorm dryThunderstormOverride = null;
-            float dryThunderstormOverrideNormalized = float.MaxValue;
-            float dryThunderstormOverrideDistance = float.MaxValue;
-
-            for (int i = 0; i < ___storms.Length; i++)
-            {
-                WanderingStorm storm = ___storms[i];
-                if (storm == null || !storm.active)
-                {
-                    continue;
-                }
-
-                float distance = Vector3.Distance(
-                    ___player.position,
-                    storm.transform.position);
-                StormInfluence influence = StormInfluenceService.Evaluate(
-                    __instance,
-                    storm,
-                    distance);
-                float normalized = influence.NormalizedDistance;
-                StormKind kind = influence.Kind;
-
-                if (StormSelectionRules.IsBetterCandidate(
-                        normalized,
-                        distance,
-                        bestNormalized,
-                        bestDistance))
-                {
-                    best = storm;
-                    bestNormalized = normalized;
-                    bestDistance = distance;
-                    bestKind = kind;
-                }
-
-                if (storm == ___currentStorm)
-                {
-                    currentIsAvailable = true;
-                    currentNormalized = normalized;
-                    currentDistance = distance;
-                    currentKind = kind;
-                }
-
-                if (kind != StormKind.Sandstorm &&
-                    StormSelectionRules.ShouldSandstormYield(
-                        StormKind.Sandstorm,
-                        kind,
-                        distance,
-                        influence.Radius,
-                        influence.WeatherRange) &&
-                    StormSelectionRules.IsBetterCandidate(
-                        normalized,
-                        distance,
-                        sandstormOverrideNormalized,
-                        sandstormOverrideDistance))
-                {
-                    sandstormOverride = storm;
-                    sandstormOverrideNormalized = normalized;
-                    sandstormOverrideDistance = distance;
-                    sandstormOverrideKind = kind;
-                }
-
-                if (kind == StormKind.Squall &&
-                    StormSelectionRules.ShouldDryThunderstormYield(
-                        StormKind.DryThunderstorm,
-                        kind,
-                        distance,
-                        influence.Radius) &&
-                    StormSelectionRules.IsBetterCandidate(
-                        normalized,
-                        distance,
-                        dryThunderstormOverrideNormalized,
-                        dryThunderstormOverrideDistance))
-                {
-                    dryThunderstormOverride = storm;
-                    dryThunderstormOverrideNormalized = normalized;
-                    dryThunderstormOverrideDistance = distance;
-                }
-            }
-
-            WanderingStorm selected = best;
-            float selectedDistance = bestDistance;
-            StormKind selectedKind = bestKind;
-
-            if (currentIsAvailable &&
-                StormSelectionRules.ShouldRetainCurrent(currentNormalized))
-            {
-                selected = ___currentStorm;
-                selectedDistance = currentDistance;
-                selectedKind = currentKind;
-            }
-
-            if (selectedKind == StormKind.Sandstorm &&
-                sandstormOverride != null)
-            {
-                selected = sandstormOverride;
-                selectedDistance = sandstormOverrideDistance;
-                selectedKind = sandstormOverrideKind;
-            }
-
-            if (selectedKind == StormKind.DryThunderstorm &&
-                dryThunderstormOverride != null)
-            {
-                selected = dryThunderstormOverride;
-                selectedDistance = dryThunderstormOverrideDistance;
-            }
+            WanderingStorm selected = StormSelectionRules.Choose(
+                __instance,
+                ___storms,
+                ___player.position,
+                ___currentStorm,
+                out float selectedDistance);
 
             // with no storm active the game's current storm is kept, as the game does (its ApplyStorm reads it every 0.05 s and
             // would throw on none); the distance is the game's "none", so no storm controls the weather
@@ -461,19 +530,30 @@ namespace BetterStorm
 
     internal static class BonusCapBridge
     {
+        private static BaseUnityPlugin capOwner;
+        private static ConfigEntry<float> ownerCap;
+
         internal static float GetEffectiveCap()
         {
             if (Chainloader.PluginInfos.TryGetValue(
                     BetterStormPlugin.ChaoticWindGuid,
                     out PluginInfo info) &&
                 info != null &&
-                info.Instance != null &&
-                info.Instance.Config.TryGetEntry(
-                    "Open Ocean Wind",
-                    "Storm + Ocean Bonus Cap",
-                    out ConfigEntry<float> entry))
+                info.Instance != null)
             {
-                return entry.Value;
+                if (capOwner != info.Instance)
+                {
+                    capOwner = info.Instance;
+                    capOwner.Config.TryGetEntry(
+                        "Open Ocean Wind",
+                        "Storm + Ocean Bonus Cap",
+                        out ownerCap);
+                }
+
+                if (ownerCap != null)
+                {
+                    return ownerCap.Value;
+                }
             }
 
             BetterStormPlugin plugin = BetterStormPlugin.Instance;

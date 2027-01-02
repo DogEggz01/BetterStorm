@@ -26,7 +26,7 @@ namespace BetterStorm
     {
         public const string PluginGuid = "DogEggz.BetterStorm";
         public const string PluginName = "Better Storm";
-        public const string PluginVersion = "1.2.7";
+        public const string PluginVersion = "1.2.8";
 
         public const string ChaoticWindGuid = "com.pete.sailwind.windconfigurator";
         public const string ClimateGuid = "com.raddude.climate";
@@ -56,6 +56,11 @@ namespace BetterStorm
         // configuration is bound
         internal const float DefaultResetRange = 54000f;
         public static Func<float> ResetRangeFactor;
+
+        public static float WindTargetAt(Vector3 place, float baseWind, float oceanWind)
+        {
+            return StormInfluenceService.WindTargetAt(place, baseWind, oceanWind);
+        }
 
         // The distance past which every storm, the game's and Better Storm's, is reset across the player (the Hurricane's own bonus
         // removed, the user, 2026-11-16: "remove the hurricane's special wandering range, so all storm is the same and control by
